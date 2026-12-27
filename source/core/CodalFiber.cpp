@@ -29,7 +29,10 @@ DEALINGS IN THE SOFTWARE.
 #include "Timer.h"
 #include "codal_target_hal.h"
 
-#define INITIAL_STACK_DEPTH (fiber_initial_stack_base() - 0x04)
+// A fiber starts with its stack pointer on a multiple of 8, as the ARM procedure call standard asks:
+// otherwise a variadic function such as printf reads its doubles 4 bytes off.
+// Never the base itself: swap_context always copies at least one word.
+#define INITIAL_STACK_DEPTH ((fiber_initial_stack_base() - 0x08) & ~(PROCESSOR_WORD_TYPE)0x07)
 
 /*
  * Statically allocated values used to create and destroy Fibers.
