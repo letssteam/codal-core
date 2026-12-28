@@ -32,129 +32,60 @@ DEALINGS IN THE SOFTWARE.
 
 using namespace codal;
 
-SplitterChannel::SplitterChannel(StreamSplitter* parent, DataSink* output = NULL)
+SplitterChannel::SplitterChannel(StreamSplitter* parent, DataSink* output = NULL) : DataSourceSink(*(new DataSource()))
 {
-    this->sampleRate   = DATASTREAM_SAMPLE_RATE_UNKNOWN;
-    this->parent       = parent;
-    this->output       = output;
-    this->pullAttempts = 0;
-    this->sentBuffers  = 0;
-    this->inUnderflow  = 0;
+    this->parent     = parent;
+    this->downStream = output;
 }
 
-SplitterChannel::~SplitterChannel()
-{
-    //
-}
-
-int SplitterChannel::pullRequest()
-{
-    this->pullAttempts++;
-    if (output != NULL) return output->pullRequest();
-    return DEVICE_BUSY;
-}
+SplitterChannel::~SplitterChannel() {}
 
 ManagedBuffer SplitterChannel::resample(ManagedBuffer _in, uint8_t* buffer, int length)
 {
-    // Going the long way around - drop any extra samples...
-    float inRate       = parent->upstream.getSampleRate();
-    float outRate      = sampleRate;
+    // Fast path. Perform a shallow copy of the input buffer where possible.
+    // TODO: verify this is still a safe operation under all conditions.
+    if (this->sampleDropRate == 1) return _in;
 
-    int inFmt          = parent->upstream.getFormat();
-    int bytesPerSample = DATASTREAM_FORMAT_BYTES_PER_SAMPLE(inFmt);
-    int totalSamples   = _in.length() / bytesPerSample;
+    // Going the long way around - drop any excess samples...
+    int inFmt            = parent->upstream.getFormat();
+    int bytesPerSample   = DATASTREAM_FORMAT_BYTES_PER_SAMPLE(inFmt);
+    int totalSamples     = _in.length() / bytesPerSample;
+    int numOutputSamples = (totalSamples / sampleDropRate) + 1;
+    uint8_t* outPtr      = NULL;
 
-    // Integer estimate the number of sample drops required
-    int byteDeficit   = (int)inRate - (int)outRate;
-    int packetsPerSec = (int)inRate / totalSamples;
-    int dropPerPacket = byteDeficit / packetsPerSec;
-    int samplesPerOut = totalSamples - dropPerPacket;
+    ManagedBuffer output = ManagedBuffer(numOutputSamples * bytesPerSample);
+    outPtr               = output.getBytes();
 
-    // If we're not supplied an external buffer, make our own...
-    uint8_t* output = buffer;
-    if (output == NULL) {
-        output = (uint8_t*)malloc(samplesPerOut * bytesPerSample);
-        length = samplesPerOut * bytesPerSample;
-    }
-    else {
-        if (length > samplesPerOut * bytesPerSample) {
-            length = samplesPerOut * bytesPerSample;
+    for (int i = 0; i < totalSamples * bytesPerSample; i++) {
+        sampleSigma += StreamNormalizer::readSample[inFmt](&_in[i]);
+        sampleDropPosition++;
+
+        if (sampleDropPosition >= sampleDropRate) {
+            StreamNormalizer::writeSample[inFmt](outPtr, sampleSigma / sampleDropRate);
+            outPtr += bytesPerSample;
+
+            sampleDropPosition = 0;
+            sampleSigma        = 0;
         }
     }
 
-    int oversample_offset = 0;
-    int oversample_step   = (totalSamples * CONFIG_SPLITTER_OVERSAMPLE_STEP) / samplesPerOut;
+    output.truncate(outPtr - output.getBytes());
 
-    uint8_t* inPtr        = &_in[0];
-    uint8_t* outPtr       = output;
-    while (outPtr - output < length) {
-        int a = StreamNormalizer::readSample[inFmt](
-            inPtr + ((int)(oversample_offset / CONFIG_SPLITTER_OVERSAMPLE_STEP) * bytesPerSample));
-        int b = StreamNormalizer::readSample[inFmt](
-            inPtr + (((int)(oversample_offset / CONFIG_SPLITTER_OVERSAMPLE_STEP) + 1) * bytesPerSample));
-        int s = a + ((int)((b - a) / CONFIG_SPLITTER_OVERSAMPLE_STEP) *
-                     (oversample_offset % CONFIG_SPLITTER_OVERSAMPLE_STEP));
-
-        oversample_offset += oversample_step;
-
-        StreamNormalizer::writeSample[inFmt](outPtr, s);
-        outPtr += bytesPerSample;
-    }
-
-    ManagedBuffer result = ManagedBuffer(output, length);
-
-    // Did we create this memory? If so, free it again.
-    if (buffer == NULL) free(output);
-
-    return result;
+    return output;
 }
 
 uint8_t* SplitterChannel::pullInto(uint8_t* rawBuffer, int length)
 {
-    this->pullAttempts = 0;
-    this->sentBuffers++;
     ManagedBuffer inData = parent->getBuffer();
-
-    // Shortcuts - we can't fabricate samples, so just pass on what we can if we don't know or can't keep up.
-    if (this->sampleRate == DATASTREAM_SAMPLE_RATE_UNKNOWN ||
-        this->sampleRate >= this->parent->upstream.getSampleRate()) {
-        inData.readBytes(rawBuffer, 0, min(inData.length(), length));
-        return rawBuffer + min(inData.length(), length);
-    }
-
     ManagedBuffer result = this->resample(inData, rawBuffer, length);
+
     return rawBuffer + result.length();
 }
 
 ManagedBuffer SplitterChannel::pull()
 {
-    this->pullAttempts = 0;
-    this->sentBuffers++;
     ManagedBuffer inData = parent->getBuffer();
-
-    // Shortcuts - we can't fabricate samples, so just pass on what we can if we don't know or can't keep up.
-    if (this->sampleRate == DATASTREAM_SAMPLE_RATE_UNKNOWN ||
-        this->sampleRate >= this->parent->upstream.getSampleRate())
-        return inData;
-
     return this->resample(inData);  // Autocreate the output buffer
-}
-
-void SplitterChannel::connect(DataSink& sink)
-{
-    output = &sink;
-    Event e(parent->id, SPLITTER_CHANNEL_CONNECT);
-}
-
-bool SplitterChannel::isConnected()
-{
-    return this->output != NULL;
-}
-
-void SplitterChannel::disconnect()
-{
-    output = NULL;
-    Event e(parent->id, SPLITTER_CHANNEL_DISCONNECT);
 }
 
 int SplitterChannel::getFormat()
@@ -167,24 +98,24 @@ int SplitterChannel::setFormat(int format)
     return parent->upstream.setFormat(format);
 }
 
-float SplitterChannel::getSampleRate()
+int SplitterChannel::requestSampleDropRate(int sampleDropRate)
 {
-    if (sampleRate != DATASTREAM_SAMPLE_RATE_UNKNOWN) return sampleRate;
-    return parent->upstream.getSampleRate();
+    // TODO: Any validaiton to do here? Or do we permit any integer multiple?
+    this->sampleDropRate     = sampleDropRate;
+    this->sampleDropPosition = 0;
+    this->sampleSigma        = 0;
+
+    return this->sampleDropRate;
 }
 
-float SplitterChannel::requestSampleRate(float sampleRate)
+void SplitterChannel::dataWanted(int wanted)
 {
-    this->sampleRate = sampleRate;
-
-    // Do we need to request a higher rate upstream?
-    if (parent->upstream.getSampleRate() < sampleRate) {
-        // Request it, and if we got less that we expected, report that rate
-        if (parent->upstream.requestSampleRate(sampleRate) < sampleRate) return parent->upstream.getSampleRate();
+    // Only pass along the requets if our status has changed.
+    if (wanted != DataSource::isWanted()) {
+        // DMESG("SplitterChannel[%p]: dataWanted: %d", this, wanted);
+        DataSource::dataWanted(wanted);
+        parent->dataWanted(wanted);
     }
-
-    // Otherwise, report our own rate (we're matching or altering it ourselves)
-    return sampleRate;
 }
 
 /**
@@ -194,23 +125,29 @@ float SplitterChannel::requestSampleRate(float sampleRate)
  */
 StreamSplitter::StreamSplitter(DataSource& source, uint16_t id) : upstream(source)
 {
-    this->id             = id;
-    this->channels       = 0;
-    this->activeChannels = 0;
-    this->isActive       = false;
+    this->id         = id;
+    this->channels   = 0;
+    this->filterFlag = NULL;
 
     // init array to NULL.
     for (int i = 0; i < CONFIG_MAX_CHANNELS; i++) outputChannels[i] = NULL;
 
     upstream.connect(*this);
-
-    this->__cycle = 0;
-    // this->status |= DEVICE_COMPONENT_STATUS_SYSTEM_TICK;
 }
 
-StreamSplitter::~StreamSplitter()
+StreamSplitter::~StreamSplitter() {}
+
+void StreamSplitter::dataWanted(int wanted)
 {
-    // Nop.
+    // Determine if any of our active splitter channels require data.
+    int streamWanted = DATASTREAM_DONT_CARE;
+
+    for (int i = 0; i < CONFIG_MAX_CHANNELS; i++) {
+        if (outputChannels[i] && outputChannels[i]->isWanted() > streamWanted)
+            streamWanted = outputChannels[i]->isWanted();
+    }
+
+    return upstream.dataWanted(streamWanted);
 }
 
 ManagedBuffer StreamSplitter::getBuffer()
@@ -225,28 +162,16 @@ ManagedBuffer StreamSplitter::getBuffer()
  */
 int StreamSplitter::pullRequest()
 {
-    activeChannels = 0;
+    // Ingress filter if we've been asked to do so.
+    if (filterFlag != NULL && *filterFlag == false) return DEVICE_OK;
 
     // For each downstream channel that exists in array outputChannels - make a pullRequest
     for (int i = 0; i < CONFIG_MAX_CHANNELS; i++) {
-        if (outputChannels[i] != NULL) {
-            if (outputChannels[i]->pullRequest() == DEVICE_OK) {
-                activeChannels += 1;
-
-                if (!isActive) Event e(id, SPLITTER_ACTIVATE);
-                isActive = true;
-            }
-        }
-    }
-
-    if (activeChannels == 0 && isActive) {
-        Event e(id, SPLITTER_DEACTIVATE);
-        isActive = false;
+        if (outputChannels[i] != NULL) outputChannels[i]->pullRequest();
     }
 
     lastBuffer = ManagedBuffer();
 
-    Event e(id, SPLITTER_TICK);
     return DEVICE_BUSY;
 }
 
@@ -261,6 +186,7 @@ SplitterChannel* StreamSplitter::createChannel()
             break;
         }
     }
+
     if (placed != -1) {
         channels++;
         return outputChannels[placed];
@@ -287,11 +213,21 @@ SplitterChannel* StreamSplitter::getChannel(DataSink* output)
 {
     for (int i = 0; i < CONFIG_MAX_CHANNELS; i++) {
         if (outputChannels[i] != NULL) {
-            if (outputChannels[i]->output == output) {
+            if (outputChannels[i]->downStream == output) {
                 return outputChannels[i];
             }
         }
     }
 
     return NULL;
+}
+
+float SplitterChannel::getSampleRate()
+{
+    return parent->upstream.getSampleRate() / sampleDropRate;
+}
+
+void StreamSplitter::filterOn(volatile bool* filterFlag)
+{
+    this->filterFlag = filterFlag;
 }

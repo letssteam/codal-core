@@ -1,9 +1,10 @@
 #include "Serial.h"
 
-#include "CodalDmesg.h"
 #include "NotifyEvents.h"
 
 using namespace codal;
+
+Serial* Serial::defaultSerial = NULL;
 
 /**
  *
@@ -40,11 +41,12 @@ void Serial::dataReceived(char c)
         rxBuffHead               = newHead;
 
         // if we have any fibers waiting for a specific number of characters, unblock them
-        if (rxBuffHeadMatch >= 0)
-            if (rxBuffHead == rxBuffHeadMatch) {
-                rxBuffHeadMatch = -1;
+        if (waitForBufferedBytes > 0) {
+            if (rxBufferedSize() >= waitForBufferedBytes) {
+                waitForBufferedBytes = 0;
                 Event(this->id, CODAL_SERIAL_EVT_HEAD_MATCH);
             }
+        }
 
         status |= CODAL_SERIAL_STATUS_RXD;
     }
@@ -245,22 +247,24 @@ Serial::Serial(Pin& tx, Pin& rx, uint8_t rxBufferSize, uint8_t txBufferSize, uin
     this->id = id;
 
     // + 1 so there is a usable buffer size, of the size the user requested.
-    this->rxBuffSize      = rxBufferSize + 1;
-    this->txBuffSize      = txBufferSize + 1;
+    this->rxBuffSize     = rxBufferSize + 1;
+    this->txBuffSize     = txBufferSize + 1;
 
-    this->rxBuff          = NULL;
-    this->txBuff          = NULL;
+    this->rxBuff         = NULL;
+    this->txBuff         = NULL;
 
-    this->rxBuffHead      = 0;
-    this->rxBuffTail      = 0;
+    this->rxBuffHead     = 0;
+    this->rxBuffTail     = 0;
 
-    this->txBuffHead      = 0;
-    this->txBuffTail      = 0;
+    this->txBuffHead     = 0;
+    this->txBuffTail     = 0;
 
-    this->rxBuffHeadMatch = -1;
+    waitForBufferedBytes = 0;
 
     reassignPin(&this->tx, &tx);
     reassignPin(&this->rx, &rx);
+
+    if (!defaultSerial) defaultSerial = this;
 
     this->status |= DEVICE_COMPONENT_STATUS_IDLE_TICK;
 }
@@ -624,11 +628,16 @@ int Serial::read(uint8_t* buffer, int bufferLen, SerialMode mode)
     }
 
     if (mode == SYNC_SLEEP) {
-        if (bufferLen > rxBufferedSize()) eventAfter(bufferLen - rxBufferedSize(), mode);
-
         while (bufferIndex < bufferLen) {
-            buffer[bufferIndex] = (char)getChar(mode);
-            bufferIndex++;
+            int const chunkSize = min(bufferLen - bufferIndex, rxBuffSize - 1);
+            if (chunkSize > rxBufferedSize()) eventAfter(chunkSize, mode);
+
+            int remainingBytes = chunkSize;
+            while (remainingBytes > 0) {
+                buffer[bufferIndex] = (char)getChar(mode);
+                bufferIndex++;
+                remainingBytes--;
+            }
         }
     }
 
@@ -814,7 +823,7 @@ int Serial::redirect(Pin& tx, Pin& rx)
  *
  * Will generate an event with the ID: this->id and the value CODAL_SERIAL_EVT_HEAD_MATCH.
  *
- * @param len the number of characters to wait before triggering the event.
+ * @param len the number of characters to wait to be buffered before triggering the event.
  *
  * @param mode the selected mode, one of: ASYNC, SYNC_SPINWAIT, SYNC_SLEEP. Each mode
  *        gives a different behaviour:
@@ -828,15 +837,21 @@ int Serial::redirect(Pin& tx, Pin& rx)
  *
  * @return DEVICE_INVALID_PARAMETER if the mode given is SYNC_SPINWAIT, otherwise DEVICE_OK.
  */
-int Serial::eventAfter(int len, SerialMode mode)
+int Serial::eventAfter(uint8_t len, SerialMode mode)
 {
+    if (len == 0 || len >= rxBuffSize) return DEVICE_INVALID_PARAMETER;
+
     if (mode == SYNC_SPINWAIT) return DEVICE_INVALID_PARAMETER;
+
+    disableInterrupt(RxInterrupt);
 
     // Schedule this fiber to wake on an event from the serial port, if necessary
     if (mode == SYNC_SLEEP) fiber_wake_on_event(this->id, CODAL_SERIAL_EVT_HEAD_MATCH);
 
     // configure our head match...
-    this->rxBuffHeadMatch = (rxBuffHead + len) % rxBuffSize;
+    waitForBufferedBytes = len;
+
+    enableInterrupt(RxInterrupt);
 
     // Deschedule this fiber, if necessary
     if (mode == SYNC_SLEEP) schedule();

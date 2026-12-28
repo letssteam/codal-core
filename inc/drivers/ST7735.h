@@ -25,6 +25,7 @@ DEALINGS IN THE SOFTWARE.
 #ifndef DEVICE_ST7735_H
 #define DEVICE_ST7735_H
 
+#include "CodalFiber.h"
 #include "Event.h"
 #include "Pin.h"
 #include "SPI.h"
@@ -50,6 +51,7 @@ class ST7735 : public CodalComponent {
     uint8_t cmdBuf[20];
     ST7735WorkBuffer* work;
     bool inSleepMode;
+    FiberLock inProgressLock;
 
     // if true, every pixel will be plotted as 4 pixels and 16 bit color mode
     // will be used; this is for ILI9341 which usually has 320x240 screens
@@ -69,12 +71,12 @@ class ST7735 : public CodalComponent {
 
     void sendCmd(uint8_t* buf, int len);
     void sendCmdSeq(const uint8_t* buf);
-    void sendDone(Event);
     void sendWords(unsigned numBytes);
     void startTransfer(unsigned size);
     void sendBytes(unsigned num);
     void startRAMWR(int cmd = 0);
 
+    void sendDone();
     static void sendColorsStep(ST7735* st);
 
   public:

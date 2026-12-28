@@ -136,7 +136,7 @@ class KeyValueStorage {
     int put(ManagedString key, uint8_t* data, int dataSize);
 
     /**
-     * Retreives a KeyValuePair identified by a given key.
+     * Retrieves a KeyValuePair identified by a given key.
      *
      * @param key the unique name used to identify a KeyValuePair in flash.
      *
@@ -148,7 +148,7 @@ class KeyValueStorage {
     KeyValuePair* get(const char* key);
 
     /**
-     * Retreives a KeyValuePair identified by a given key.
+     * Retrieves a KeyValuePair identified by a given key.
      *
      * @param key the unique name used to identify a KeyValuePair in flash.
      *
@@ -193,7 +193,7 @@ class KeyValueStorage {
 
   private:
     /**
-     * Function to lazily instatiate a scratch buffer
+     * Function to lazily instantiate a scratch buffer
      */
     void scratchReset();
 
