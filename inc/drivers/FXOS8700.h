@@ -178,7 +178,7 @@ struct FXOSRawSample {
 };
 
 /**
- * Class definition for an FXSO8700 hybrid Accelerometer/Magnetometer
+ * Class definition for an FXOS8700 hybrid Accelerometer/Magnetometer
  */
 class FXOS8700 : public Accelerometer, public Compass {
     I2C& i2c;          // The I2C interface to use.
@@ -234,7 +234,7 @@ class FXOS8700 : public Accelerometer, public Compass {
     /**
      * Attempts to read the 8 bit WHO_AM_I value from the accelerometer
      *
-     * @return true if the WHO_AM_I value is succesfully read. false otherwise.
+     * @return true if the WHO_AM_I value is successfully read. false otherwise.
      */
     static int isDetected(I2C& i2c, uint16_t address = FXOS8700_DEFAULT_ADDR);
 

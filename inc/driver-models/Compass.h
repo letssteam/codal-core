@@ -288,8 +288,8 @@ class Compass : public CodalComponent {
      * Internal helper used to de-duplicate code in the constructors
      *
      */
-    void init(uint16_t id);
-    using CodalComponent::init;
+    void _init(uint16_t id);
+
     /**
      * Calculates a tilt compensated bearing of the device, using the accelerometer.
      */
